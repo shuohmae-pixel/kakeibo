@@ -256,11 +256,11 @@ function listBody(list){
 function vImport(){
   const n=D.txns.length;
   return '<section class="card"><h2>CSVを取り込む</h2><p class="p">Visa（三井住友カード）・PayPay・Amazon注文履歴のCSVを選んでください。種類は自動で見分けます。同じCSVを何回読み込んでも、二重には入りません。</p>'+
-  '<label class="file">ファイルを選ぶ<input type="file" id="csvIn" accept=".csv,text/csv" multiple></label><div class="log" id="log"></div></section>'+
+  '<label class="file">ファイルを選ぶ<input type="file" id="csvIn" multiple></label><div class="log" id="log"></div></section>'+
   '<section class="card"><h2>Amazonの商品名</h2><p class="p">Amazon注文履歴のCSVを読み込むと、カード明細の「AMAZON」に商品名がつき、分類を選びやすくなります。上の欄から一緒に選べます。</p></section>'+
   '<section class="card"><h2>バックアップ</h2><p class="p">データはこのスマホの中だけに保存されています。機種変更やブラウザのデータ削除に備えて、ときどき保存してください。今は明細 '+n+' 件です。</p>'+
   '<button class="btn" data-act="export">バックアップを保存</button>'+
-  '<label class="file">バックアップ・移行データを読み込む<input type="file" id="jsonIn" accept=".json,application/json"></label></section>';
+  '<label class="file">バックアップ・移行データを読み込む<input type="file" id="jsonIn"></label></section>';
 }
 
 function vSettings(){
