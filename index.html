@@ -139,8 +139,9 @@ label.l{display:block;font-size:13px;color:var(--mute);margin:12px 0 5px}
 
 <script>
 {
-const APP_VER='v4';
+const APP_VER='v5';
 const LS='kakeibo-data-v1';
+const LSS='kakeibo-sync-v1';
 const DEF_CAT=['食費','外食費','日用品','住居','水道光熱','通信費','交通費','車','医療','衣服・美容','交際費','趣味','サブスク','書籍・学習','保険','その他'];
 const DEF_IN=['給与','ボーナス','副収入・その他'];
 const SAVE_CATS=['貯蓄','NISA積立'];
@@ -160,16 +161,22 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const toNum=s=>{const t=String(s??'').replace(/[,\s円¥￥]/g,'');if(!t||t==='-')return NaN;const n=Number(t);return isFinite(n)?n:NaN};
 
 let D=load(),RC=null;
+let SY=loadSync(),syncing=false,syncAgain=false,syncTimer=null,syncErr='',pendingConn=null;
 let cur=nowYM(),view='home',filt={src:'all',cat:null,q:''},toastTimer=null;
 
 function fix(s){
   s=s||{};
   s.settings=Object.assign({basis:'pay',incomeItems:DEF_IN.slice(),categories:DEF_CAT.slice()},s.settings||{});
   s.rules=Array.isArray(s.rules)?s.rules:[];s.fixed=Array.isArray(s.fixed)?s.fixed:[];s.txns=Array.isArray(s.txns)?s.txns:[];
+  // 同期のため、ルールにも番号(id)と並び順(o)をつける。idは中身から決めるので、どの端末でも同じになる
+  const seen={};
+  s.rules.forEach((r,i)=>{if(!r.id){const b='r'+hsh(r.k+'\u0001'+r.c);let id=b,n=1;while(seen[id])id=b+'-'+(n++);r.id=id}seen[r.id]=1;if(typeof r.o!=='number')r.o=i});
   return s;
 }
+const newRule=(k,c)=>({id:'r'+uid(),k,c,o:Date.now()});
 function load(){try{const s=JSON.parse(localStorage.getItem(LS));if(s)return fix(s)}catch(e){}return fix({})}
-function save(){RC=null;try{localStorage.setItem(LS,JSON.stringify(D));return true}catch(e){toast('保存できませんでした。容量がいっぱいの可能性があります');return false}}
+function store(){RC=null;try{localStorage.setItem(LS,JSON.stringify(D));return true}catch(e){toast('保存できませんでした。容量がいっぱいの可能性があります');return false}}
+function save(){const ok=store();if(ok&&SY){track();clearTimeout(syncTimer);syncTimer=setTimeout(sync,1500)}return ok}
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 
 function rules(){if(!RC)RC=D.rules.map(r=>({k:norm(r.k),c:r.c})).filter(r=>r.k);return RC}
@@ -259,7 +266,7 @@ function vImport(){
   return '<section class="card"><h2>CSVを取り込む</h2><p class="p">Visa（三井住友カード）・PayPay・Amazon注文履歴のCSVを選んでください。種類は自動で見分けます。同じCSVを何回読み込んでも、二重には入りません。</p>'+
   '<label class="file">ファイルを選ぶ<input type="file" id="csvIn" multiple></label><div class="log" id="log"></div></section>'+
   '<section class="card"><h2>Amazonの商品名</h2><p class="p">Amazon注文履歴のCSVを読み込むと、カード明細の「AMAZON」に商品名がつき、分類を選びやすくなります。上の欄から一緒に選べます。</p></section>'+
-  '<section class="card"><h2>バックアップ</h2><p class="p">データはこのスマホの中だけに保存されています。機種変更やブラウザのデータ削除に備えて、ときどき保存してください。今は明細 '+n+' 件です。</p>'+
+  '<section class="card"><h2>バックアップ</h2><p class="p">'+(SY?'データはこの端末とGoogleスプレッドシートに保存されています。念のため、ときどき保存してください。':'データはこの端末の中だけに保存されています。機種変更やブラウザのデータ削除に備えて、ときどき保存してください。')+'今は明細 '+n+' 件です。</p>'+
   '<button class="btn" data-act="export">バックアップを保存</button>'+
   '<label class="file">バックアップ・移行データを読み込む<input type="file" id="jsonIn"></label></section>'+
   '<p class="p" style="text-align:center">アプリの版：'+APP_VER+'</p>';
@@ -268,14 +275,14 @@ function vImport(){
 function vSettings(){
   const s=D.settings;
   const fx=D.fixed.map(f=>'<button class="li" data-act="editFixed" data-id="'+esc(f.id)+'"><span>'+esc(f.name)+'<div class="s">'+esc(f.cat)+'・'+(f.from?f.from.replace('-','/'):'')+'〜'+(f.to?f.to.replace('-','/'):'')+'</div></span><span class="num">'+yen(f.amt)+'</span></button>').join('');
-  return '<section class="card"><h2>カードの集計月</h2><div class="seg"><button data-act="basis" data-v="pay" aria-pressed="'+(s.basis==='pay')+'">支払月</button><button data-act="basis" data-v="use" aria-pressed="'+(s.basis==='use')+'">利用月</button></div><p class="p">支払月＝カードの引き落とし月で集計。利用月＝使った日の月で集計。</p></section>'+
+  return vSync()+'<section class="card"><h2>カードの集計月</h2><div class="seg"><button data-act="basis" data-v="pay" aria-pressed="'+(s.basis==='pay')+'">支払月</button><button data-act="basis" data-v="use" aria-pressed="'+(s.basis==='use')+'">利用月</button></div><p class="p">支払月＝カードの引き落とし月で集計。利用月＝使った日の月で集計。</p></section>'+
   '<section class="card"><h2>固定費<span>毎月自動で入る</span></h2><div class="list">'+(fx||'<p class="empty">まだありません</p>')+'</div><button class="btn sub2" data-act="editFixed">固定費を追加</button></section>'+
   '<section class="card"><h2>自動分類ルール<span>'+D.rules.length+'件</span></h2><p class="p">店名・メモにキーワードが含まれていたら、その費目にします。複数当てはまるときは下のものが優先です。</p>'+
   '<div class="two"><input id="rk" placeholder="キーワード"><select id="rc">'+catOptions('')+'</select></div><button class="btn sub2" data-act="addRule">ルールを追加</button>'+
   '<input id="rq" type="search" placeholder="ルールを検索" style="margin-top:14px"><div class="list" id="rlist" style="margin-top:8px">'+ruleList('')+'</div></section>'+
   '<section class="card"><h2>支出の費目</h2><div class="wrapchips">'+s.categories.map((c,i)=>'<button class="chip" data-act="delCat" data-i="'+i+'">'+esc(c)+' ×</button>').join('')+'</div><div class="two" style="margin-top:10px"><input id="newCat" placeholder="新しい費目"><button class="btn sub2" style="margin:0" data-act="addCat">追加</button></div></section>'+
   '<section class="card"><h2>収入の項目</h2><div class="wrapchips">'+s.incomeItems.map((c,i)=>'<button class="chip" data-act="delInc" data-i="'+i+'">'+esc(c)+' ×</button>').join('')+'</div><div class="two" style="margin-top:10px"><input id="newInc" placeholder="新しい項目"><button class="btn sub2" style="margin:0" data-act="addInc">追加</button></div></section>'+
-  '<section class="card"><h2>データ</h2><button class="btn danger" data-act="wipe">すべてのデータを削除</button></section>';
+  '<section class="card"><h2>データ</h2><button class="btn danger" data-act="wipe">'+(SY?'この端末のデータを削除':'すべてのデータを削除')+'</button></section>';
 }
 function catOptions(sel){return D.settings.categories.concat(['NISA積立',PICK]).map(c=>'<option'+(c===sel?' selected':'')+'>'+esc(c)+'</option>').join('')}
 function ruleList(q){
@@ -445,7 +452,7 @@ async function onJSON(file){
     const d=JSON.parse(text);
     if(d.app!=='kakeibo'||!Array.isArray(d.txns))throw 0;
     pendingJSON=d;
-    confirmSheet('データを読み込みますか？','明細 '+d.txns.length+'件・ルール '+(d.rules||[]).length+'件・固定費 '+(d.fixed||[]).length+'件を読み込みます。今このスマホにあるデータ（明細 '+D.txns.length+'件）は置き換わります。','doJSON','置き換えて読み込む');
+    confirmSheet('データを読み込みますか？','明細 '+d.txns.length+'件・ルール '+(d.rules||[]).length+'件・固定費 '+(d.fixed||[]).length+'件を読み込みます。今この端末にあるデータ（明細 '+D.txns.length+'件）は置き換わります。'+(SY?'同期中なので、シートと家族の端末のデータも置き換わります。':''),'doJSON','置き換えて読み込む');
   }catch(e){toast('家計簿のバックアップ・移行データではないようです')}
 }
 async function doExport(){
@@ -453,6 +460,130 @@ async function doExport(){
   const blob=new Blob([JSON.stringify(Object.assign({app:'kakeibo',version:1,exported:new Date().toISOString()},D))],{type:'application/json'});
   try{const file=new File([blob],name,{type:'application/json'});if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:name});return}}catch(e){if(e&&e.name==='AbortError')return}
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
+
+/* ---------- sync(Googleスプレッドシートと同期) ----------
+  明細・固定費・ルール・設定を1件ずつ「種類:ID」で管理する。
+  known  … 最後に保存・同期したときの各データの指紋(ハッシュ)と更新時刻
+  pending… まだシートに送っていない変更(キー→更新時刻)
+  since  … シートから受け取り済みの版番号
+  同じデータを2台で変えたときは、更新時刻が新しいほうを残す。 */
+function hsh(s){let h1=0xdeadbeef,h2=0x41c6ce57;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
+  h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+  return(4294967296*(2097151&h2)+(h1>>>0)).toString(36)}
+function loadSync(){try{const s=JSON.parse(localStorage.getItem(LSS));if(s&&s.url&&s.key){s.known=s.known||{};s.pending=s.pending||{};return s}}catch(e){}return null}
+function saveSync(){try{if(SY)localStorage.setItem(LSS,JSON.stringify(SY));else localStorage.removeItem(LSS)}catch(e){}}
+function recs(){
+  const m={};
+  D.txns.forEach(t=>m['t:'+t.id]=t);D.fixed.forEach(f=>m['f:'+f.id]=f);D.rules.forEach(r=>m['r:'+r.id]=r);
+  m['s:settings']=D.settings;
+  return m;
+}
+// 前回からの変更を探して pending に入れる(u0: 時刻の代わりに使う値。最初の接続では1=シート側を優先)
+function track(u0){
+  if(!SY)return;
+  const now=u0||Date.now(),m=recs(),K=SY.known;
+  for(const k in m){const h=hsh(JSON.stringify(m[k]));if(!K[k]||K[k][0]!==h){K[k]=[h,now];SY.pending[k]=now}}
+  for(const k in K)if(!m[k]&&K[k][0]!==''){K[k]=['',now];SY.pending[k]=now}
+  saveSync();
+}
+async function callSheet(url,body){
+  let r,j;
+  try{r=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body),redirect:'follow'})}
+  catch(e){throw new Error(navigator.onLine===false?'オフラインです':'シートにつながりません')}
+  if(!r.ok)throw new Error('シートにつながりません（'+r.status+'）。少したってから自動でやり直します');
+  try{j=await r.json()}catch(e){throw new Error('URLか、ウェブアプリの公開設定（全員）を確認してください')}
+  if(!j.ok)throw new Error(j.error==='key'?'合言葉が違います':j.error==='setup'?'シートの準備（setup）がまだです':'シート側のエラー：'+j.error);
+  return j;
+}
+function applyRemote(list){
+  const K=SY.known;let changed=false;
+  const idx={t:new Map(),f:new Map(),r:new Map()},arr={t:D.txns,f:D.fixed,r:D.rules};
+  for(const kd in idx)arr[kd].forEach((x,i)=>idx[kd].set(String(x.id),i));
+  const gone={t:new Set(),f:new Set(),r:new Set()};
+  (list||[]).forEach(c=>{
+    const k=c.kind+':'+c.id,loc=K[k];
+    if(loc&&loc[1]>=c.u)return; // こちらのほうが新しい(または同じ)
+    delete SY.pending[k];changed=true;
+    if(c.kind==='s'){if(!c.del){D.settings=fix({settings:c.data}).settings;K[k]=[hsh(JSON.stringify(D.settings)),c.u]}return}
+    if(!arr[c.kind])return;
+    const i=idx[c.kind].get(String(c.id));
+    if(c.del){if(i!==undefined)gone[c.kind].add(i);K[k]=['',c.u];return}
+    if(i!==undefined){arr[c.kind][i]=c.data;gone[c.kind].delete(i)}else{idx[c.kind].set(String(c.id),arr[c.kind].length);arr[c.kind].push(c.data)}
+    K[k]=[hsh(JSON.stringify(c.data)),c.u];
+  });
+  if(!changed)return false;
+  D.txns=D.txns.filter((_,i)=>!gone.t.has(i));D.fixed=D.fixed.filter((_,i)=>!gone.f.has(i));D.rules=D.rules.filter((_,i)=>!gone.r.has(i));
+  D.rules.sort((a,b)=>(a.o||0)-(b.o||0));
+  store();
+  return true;
+}
+async function sync(){
+  if(!SY)return;
+  if(syncing){syncAgain=true;return}
+  syncing=true;syncAgain=false;updSync();
+  const S=SY,sent=Object.assign({},S.pending),m=recs();
+  const changes=Object.keys(sent).map(k=>{const i=k.indexOf(':'),kind=k.slice(0,i),id=k.slice(i+1);return m[k]?{kind,id,u:sent[k],data:m[k]}:{kind,id,u:sent[k],del:1}});
+  let changed=false;
+  try{
+    const res=await callSheet(S.url,{key:S.key,since:S.since||0,changes});
+    if(SY===S){
+      for(const k in sent)if(S.pending[k]===sent[k])delete S.pending[k];
+      changed=applyRemote(res.changes);
+      S.since=res.rev;S.last=Date.now();syncErr='';saveSync();
+    }
+  }catch(e){syncErr=e.message}
+  syncing=false;
+  if(changed){const a=document.activeElement;if(!(a&&$('main').contains(a)&&/INPUT|SELECT/.test(a.tagName)))render()}
+  updSync();
+  if(syncAgain)sync();
+}
+function syncStatus(){
+  if(!SY)return '';
+  const n=Object.keys(SY.pending).length,t=SY.last?new Date(SY.last):null;
+  let s=syncing?'同期しています…':syncErr?'⚠ '+syncErr:t?'最終同期：'+(t.getMonth()+1)+'/'+t.getDate()+' '+pad(t.getHours())+':'+pad(t.getMinutes()):'まだ同期していません';
+  if(n&&!syncing)s+='（未送信 '+n+'件）';
+  return esc(s);
+}
+function updSync(){const e=$('syStat');if(e)e.innerHTML=syncStatus()}
+const makeCode=()=>'KAKEIBO-'+btoa(unescape(encodeURIComponent(JSON.stringify({u:SY.url,k:SY.key}))));
+function readCode(s){try{if(!/^KAKEIBO-/.test(s))return null;const o=JSON.parse(decodeURIComponent(escape(atob(s.slice(8).replace(/\s/g,'')))));return o.u&&o.k?{url:o.u,key:o.k}:null}catch(e){return null}}
+function startSync(conn,mode){
+  SY={url:conn.url,key:conn.key,since:0,known:{},pending:{},last:0};syncErr='';
+  if(mode==='remote'){D=fix({});store()}
+  if(mode==='push'||mode==='merge')track(1);
+  else SY.known['s:settings']=[hsh(JSON.stringify(D.settings)),0]; // 初期設定のままならシートの設定を使う
+  saveSync();closeSheet();render();sync();
+  toast('同期を始めました');
+}
+async function connectSync(){
+  let url=$('syUrl').value.trim(),key=$('syKey').value.trim();
+  const code=readCode(url);if(code){url=code.url;key=code.key}
+  const err=m=>{$('syErr').textContent=m};
+  if(!/^https:\/\/\S+$/.test(url)&&!/^http:\/\/(localhost|127\.0\.0\.1)[:\/]/.test(url))return err('URL（https://script.google.com/… で始まるもの）か接続コードを入れてください');
+  if(!key)return err('合言葉を入れてください');
+  const b=$('syBtn');b.disabled=true;b.textContent='確認しています…';err('');
+  try{
+    const r=await callSheet(url,{key,peek:1});
+    const conn={url,key},local=D.txns.length+D.fixed.length+D.rules.length;
+    if(!r.count)return startSync(conn,'push');
+    if(!local)return startSync(conn,'pull');
+    pendingConn=conn;
+    openSheet('<h3>シートにもデータがあります</h3><p class="sub">シートの明細 '+r.count+'件・この端末の明細 '+D.txns.length+'件。どちらにしますか？</p>'+
+      '<button class="btn" data-act="syRemote">シートのデータを使う</button><p class="sub" style="margin-top:6px">この端末の今のデータは、シートのデータに置き換わります。2台目以降の端末はこちら。</p>'+
+      '<button class="btn sub2" data-act="syMerge">両方を合わせる</button><p class="sub" style="margin-top:6px">この端末にしかないデータをシートに足します。別々に取り込んだ明細は二重になることがあります。</p>'+
+      '<button class="btn sub2" data-act="close">やめる</button>');
+  }catch(e){err(e.message)}
+  finally{if(b.isConnected){b.disabled=false;b.textContent='つなぐ'}}
+}
+function vSync(){
+  const h='<section class="card"><h2>PC・家族と同期<span>Googleスプレッドシート</span></h2>';
+  if(!SY)return h+'<p class="p">自分のGoogleスプレッドシートを置き場所にして、PC・スマホ・家族の端末で同じデータを使えます。準備したシートの「ウェブアプリのURL」と「合言葉」を入れてください。家族の端末では、つないだ端末でコピーした「接続コード」を上の欄に貼るだけでOKです。</p>'+
+    '<label class="l" for="syUrl">ウェブアプリのURL または 接続コード</label><input id="syUrl" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/…">'+
+    '<label class="l" for="syKey">合言葉（接続コードのときは空欄）</label><input id="syKey" autocomplete="off" autocapitalize="off" spellcheck="false">'+
+    '<button class="btn" data-act="syConnect" id="syBtn">つなぐ</button><p class="sub" id="syErr" style="color:var(--pink);margin-top:8px"></p></section>';
+  return h+'<p class="p" id="syStat">'+syncStatus()+'</p><p class="p">入力や取り込みをすると自動で送り、アプリを開いたときに自動で受け取ります。</p>'+
+    '<button class="btn sub2" data-act="syNow">今すぐ同期</button><button class="btn sub2" data-act="syCode">家族の端末用の接続コード</button><button class="btn danger" data-act="syOff">この端末の同期をやめる</button></section>';
 }
 
 /* ---------- events ---------- */
@@ -478,7 +609,7 @@ document.addEventListener('click',ev=>{
       save();closeSheet();cur=t.date.slice(0,7);render();toast(f.id?'更新しました':yen(t.amt)+' を記録しました');break}
     case 'saveCat':{const t=D.txns.find(x=>x.id===form.id);if(!t)return;
       if(!form.cat){toast('費目を選んでください');return}
-      if($('mkRule').checked&&$('ruleKey').value.trim()){D.rules.push({k:$('ruleKey').value.trim(),c:form.cat});delete t.cat;
+      if($('mkRule').checked&&$('ruleKey').value.trim()){D.rules.push(newRule($('ruleKey').value.trim(),form.cat));delete t.cat;
         const n=D.txns.filter(x=>!x.cat&&x.src!=='manual'&&norm(x.name+' '+(x.memo||'')).includes(norm($('ruleKey').value.trim()))).length;
         save();closeSheet();render();toast('ルールを追加しました（'+n+'件に適用）');}
       else{t.cat=form.cat;save();closeSheet();render();toast(form.cat+' にしました')}
@@ -493,7 +624,7 @@ document.addEventListener('click',ev=>{
       const f={id:form.fid||'f'+uid(),name,cat:form.cat,amt,from:$('xFrom').value||'',to:$('xTo').value||''};
       const i=D.fixed.findIndex(x=>x.id===f.id);if(i>=0)D.fixed[i]=f;else D.fixed.push(f);save();closeSheet();render();break}
     case 'delFixed':{const i=D.fixed.findIndex(x=>x.id===form.fid);if(i<0)return;const[f]=D.fixed.splice(i,1);save();closeSheet();render();toast('固定費を削除しました',()=>{D.fixed.splice(i,0,f);save();render()});break}
-    case 'addRule':{const k=$('rk').value.trim();if(!k){$('rk').focus();return}D.rules.push({k,c:$('rc').value});save();render();toast('ルールを追加しました');break}
+    case 'addRule':{const k=$('rk').value.trim();if(!k){$('rk').focus();return}D.rules.push(newRule(k,$('rc').value));save();render();toast('ルールを追加しました');break}
     case 'delRule':{const i=+b.dataset.i;const[r]=D.rules.splice(i,1);save();render();toast('「'+r.k+'」を削除しました',()=>{D.rules.splice(i,0,r);save();render()});break}
     case 'addCat':{const c=$('newCat').value.trim();if(c&&!D.settings.categories.includes(c)){D.settings.categories.splice(Math.max(0,D.settings.categories.length-1),0,c);save();render()}break}
     case 'delCat':{const i=+b.dataset.i;const c=D.settings.categories[i];if(c==='その他'){toast('「その他」は消せません');return}D.settings.categories.splice(i,1);save();render();toast('「'+c+'」を削除しました',()=>{D.settings.categories.splice(i,0,c);save();render()});break}
@@ -501,8 +632,17 @@ document.addEventListener('click',ev=>{
     case 'delInc':{const i=+b.dataset.i;const c=D.settings.incomeItems[i];if(D.settings.incomeItems.length<2)return;D.settings.incomeItems.splice(i,1);save();render();toast('「'+c+'」を削除しました',()=>{D.settings.incomeItems.splice(i,0,c);save();render()});break}
     case 'export':doExport();break;
     case 'doJSON':{const d=pendingJSON;if(!d)return;D=fix({settings:d.settings,rules:d.rules,fixed:d.fixed,txns:d.txns});save();pendingJSON=null;closeSheet();view='home';render();toast('読み込みました（明細 '+D.txns.length+'件）');break}
-    case 'wipe':confirmSheet('すべてのデータを削除しますか？','明細・ルール・固定費・設定がこのスマホから消え、元に戻せません。先にバックアップを保存しておくと安心です。','doWipe','削除する');break;
-    case 'doWipe':localStorage.removeItem(LS);D=fix({});save();closeSheet();render();toast('削除しました');break;
+    case 'wipe':confirmSheet(SY?'この端末のデータを削除しますか？':'すべてのデータを削除しますか？',SY?'この端末の同期をやめて、この端末のデータだけを消します。シートと家族の端末のデータはそのまま残ります。':'明細・ルール・固定費・設定がこのスマホから消え、元に戻せません。先にバックアップを保存しておくと安心です。','doWipe','削除する');break;
+    case 'doWipe':SY=null;saveSync();localStorage.removeItem(LS);D=fix({});save();closeSheet();render();toast('削除しました');break;
+    case 'syConnect':connectSync();break;
+    case 'syRemote':if(pendingConn)startSync(pendingConn,'remote');break;
+    case 'syMerge':if(pendingConn)startSync(pendingConn,'merge');break;
+    case 'syNow':sync();break;
+    case 'syCode':{const c=makeCode();
+      openSheet('<h3>家族の端末用の接続コード</h3><p class="sub">家族の端末でこのアプリを開き、「設定 → PC・家族と同期」の上の欄に貼り付けて「つなぐ」を押します。このコードを知っている人は家計簿を読み書きできるので、家族以外には教えないでください。</p><input id="syCodeBox" readonly value="'+esc(c)+'"><button class="btn" data-act="syCopy">コピーする</button><button class="btn sub2" data-act="close">閉じる</button>');break}
+    case 'syCopy':{const el=$('syCodeBox');el.select();(navigator.clipboard?navigator.clipboard.writeText(el.value):Promise.reject()).then(()=>toast('コピーしました'),()=>{try{document.execCommand('copy');toast('コピーしました')}catch(e){toast('長押しでコピーしてください')}});break}
+    case 'syOff':confirmSheet('この端末の同期をやめますか？','この端末のデータはそのまま残ります。シートや家族の端末のデータも消えません。','doSyOff','同期をやめる');break;
+    case 'doSyOff':SY=null;saveSync();closeSheet();render();toast('同期をやめました');break;
   }
 });
 document.addEventListener('input',ev=>{
@@ -525,6 +665,11 @@ $('main').addEventListener('touchend',e=>{if(sx===null)return;const dx=e.changed
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('sheet').hidden)closeSheet()});
 
 render();
+// 開いたとき・画面に戻ったとき・ネットにつながったとき・3分ごとに同期する
+if(SY)sync();
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&SY)sync()});
+window.addEventListener('online',()=>{if(SY)sync()});
+setInterval(()=>{if(SY&&document.visibilityState==='visible')sync()},180000);
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
