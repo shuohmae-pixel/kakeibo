@@ -117,6 +117,24 @@ label.l{display:block;font-size:13px;color:var(--mute);margin:12px 0 5px}
 .log{font-size:14px;margin-top:10px}
 .log div{padding:4px 0;border-bottom:1px dashed var(--line)}
 .p{font-size:14px;color:var(--mute);margin:0 0 8px}
+@media(pointer:coarse){.hint-pc{display:none}}
+a.btn{display:flex;align-items:center;justify-content:center;text-decoration:none}
+.svc{padding:12px 0;border-top:1px solid var(--line)}
+.svc:first-of-type{border-top:0;padding-top:2px}
+.svc-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:15px}
+.svc-st{font-weight:700;white-space:nowrap}
+.svc-st.none{color:var(--mute);font-weight:400}
+.svc .s{font-size:13px;color:var(--mute);margin-top:2px}
+.svc details{font-size:14px;margin-top:6px}
+.svc summary{color:var(--mute);cursor:pointer;min-height:36px;display:flex;align-items:center;gap:6px;list-style:none}
+.svc summary::-webkit-details-marker{display:none}
+.svc summary::before{content:'▸';display:inline-block;transition:transform .15s}
+.svc details[open] summary::before{transform:rotate(90deg)}
+.svc ol{margin:4px 0 0;padding-left:1.4em}
+.svc li{margin:2px 0}
+.drop{position:fixed;inset:0;z-index:40;background:rgba(6,34,46,.82);display:grid;place-items:center;pointer-events:none}
+.drop div{border:3px dashed #fff;border-radius:20px;color:#fff;padding:36px 28px;text-align:center;font-size:18px;font-weight:700;max-width:420px;margin:20px}
+.drop small{display:block;font-weight:400;font-size:14px;margin-top:6px;opacity:.85}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(92px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--ink);color:var(--card);padding:10px 12px 10px 16px;border-radius:12px;display:flex;align-items:center;gap:12px;font-size:14px;box-shadow:0 4px 18px rgba(0,0,0,.25);max-width:calc(100vw - 32px)}
 .toast button{color:var(--pink);font-weight:700;min-height:34px;padding:0 6px}
 </style>
@@ -135,11 +153,12 @@ label.l{display:block;font-size:13px;color:var(--mute);margin:12px 0 5px}
   <button data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg>設定</button>
 </div></nav>
 <div class="sheet" id="sheet" hidden><div class="bg" data-act="close"></div><div class="panel" id="panel"></div></div>
+<div class="drop" id="drop" hidden><div>ここで離すと取り込みます<small>Visa・PayPay・AmazonのCSV、バックアップ（いくつでも一緒にOK）</small></div></div>
 <div class="toast" id="toast" hidden><span id="toastMsg"></span><button id="toastBtn" hidden>元に戻す</button></div>
 
 <script>
 {
-const APP_VER='v5';
+const APP_VER='v6';
 const LS='kakeibo-data-v1';
 const LSS='kakeibo-sync-v1';
 const DEF_CAT=['食費','外食費','日用品','住居','水道光熱','通信費','交通費','車','医療','衣服・美容','交際費','趣味','サブスク','書籍・学習','保険','その他'];
@@ -261,11 +280,35 @@ function listBody(list){
   return h;
 }
 
+// 取り込みの状況(どこまで入っているか)と、各サービスのダウンロード方法
+function importStatus(){
+  const latest=(a,f)=>a.reduce((m,t)=>{const v=f(t)||'';return v>m?v:m},'');
+  const ymd=s=>s?s.slice(0,4)+'/'+Number(s.slice(5,7))+'/'+Number(s.slice(8,10)):'';
+  const ymj=s=>s?s.slice(0,4)+'年'+Number(s.slice(5,7))+'月':'';
+  const nextDay=s=>{const d=new Date(s+'T00:00');d.setDate(d.getDate()+1);return ymOf(d)+'-'+pad(d.getDate())};
+  const card=D.txns.filter(t=>t.src==='card'),pp=D.txns.filter(t=>t.src==='paypay');
+  const amz=card.filter(t=>norm(t.name).includes('AMAZON')),amzN=amz.filter(t=>t.note).length;
+  const cPM=latest(card,t=>t.pm),cD=latest(card,t=>t.date),pD=latest(pp,t=>t.date),aD=latest(amz.filter(t=>t.note),t=>t.date);
+  const row=(name,stat,sub,steps,link)=>'<div class="svc"><div class="svc-h"><b>'+name+'</b><span class="svc-st'+(stat?'':' none')+'">'+(stat||'まだありません')+'</span></div>'+
+    (sub?'<div class="s">'+sub+'</div>':'')+
+    '<details><summary>CSVのダウンロード方法</summary><ol>'+steps.map(s=>'<li>'+s+'</li>').join('')+'</ol></details>'+
+    (link?'<a class="btn sub2" href="'+link[1]+'" target="_blank" rel="noopener">'+link[0]+' ↗</a>':'')+'</div>';
+  return '<section class="card"><h2>どこまで取り込んだか</h2><p class="p">次にダウンロードする範囲の目安です。</p>'+
+    row('Visa',cPM?ymj(cPM)+'払いまで':'',cPM?'最新の利用日 '+ymd(cD)+'・次は <b>'+ymj(addM(cPM,1))+'払い</b> 以降の明細':'',
+      ['Vpass（三井住友カードの会員サイト。下のボタンから開けます）にログイン','「ご利用明細」を開いて、取り込みたい支払月を選ぶ','「CSV形式で保存」（明細ダウンロード）を押す','ここで、ダウンロードしたファイルを選ぶ'],['Vpassを開く','https://www.smbc-card.com/mem/index.jsp'])+
+    row('PayPay',pD?ymd(pD)+'まで':'',pD?'次は <b>'+ymd(nextDay(pD))+'</b> 以降の取引':'',
+      ['PayPayアプリで「アカウント」→「取引履歴」を開く','ダウンロード（CSV）のボタンから、期間を選んで保存','「ファイル」アプリなどに保存したCSVを、ここで選ぶ','画面の名前はPayPayアプリの版によって少し違うことがあります'],null)+
+    row('Amazonの商品名',amzN?amzN+'件に商品名つき':'',amzN?'最新 '+ymd(aD)+'・カード明細の「AMAZON」に商品名がつき、分類を選びやすくなります':'カード明細の「AMAZON」に商品名がつき、分類を選びやすくなります',
+      ['Amazonの「データのリクエスト」ページで「注文履歴」をリクエスト','数日後にメールで届くデータから、注文履歴のCSV（Order History）を取り出す','カードのCSVを取り込んだあとに、ここで選ぶ'],['Amazonのページを開く','https://www.amazon.co.jp/hz/privacy-central/data-requests/preview.html'])+
+    '</section>';
+}
 function vImport(){
   const n=D.txns.length;
-  return '<section class="card"><h2>CSVを取り込む</h2><p class="p">Visa（三井住友カード）・PayPay・Amazon注文履歴のCSVを選んでください。種類は自動で見分けます。同じCSVを何回読み込んでも、二重には入りません。</p>'+
-  '<label class="file">ファイルを選ぶ<input type="file" id="csvIn" multiple></label><div class="log" id="log"></div></section>'+
-  '<section class="card"><h2>Amazonの商品名</h2><p class="p">Amazon注文履歴のCSVを読み込むと、カード明細の「AMAZON」に商品名がつき、分類を選びやすくなります。上の欄から一緒に選べます。</p></section>'+
+  return '<section class="card"><h2>CSVを取り込む</h2><p class="p">Visa（三井住友カード）・PayPay・Amazon注文履歴のCSVを選んでください。いくつか一緒に選べて、種類は自動で見分けます。同じCSVを何回読み込んでも、二重には入りません。</p>'+
+  '<label class="file">ファイルを選ぶ<input type="file" id="csvIn" multiple></label><p class="p hint-pc" style="margin-top:8px">PCでは、ダウンロードしたCSVをこの画面にまとめてドラッグしてもOK（どの画面でも）。</p>'+
+  (SY?'<p class="p">同期中です。取り込みは1台の端末だけで行ってください（2台で同じCSVを取り込むと二重になることがあります）。</p>':'')+
+  '<div class="log" id="log"></div></section>'+
+  importStatus()+
   '<section class="card"><h2>バックアップ</h2><p class="p">'+(SY?'データはこの端末とGoogleスプレッドシートに保存されています。念のため、ときどき保存してください。':'データはこの端末の中だけに保存されています。機種変更やブラウザのデータ削除に備えて、ときどき保存してください。')+'今は明細 '+n+' 件です。</p>'+
   '<button class="btn" data-act="export">バックアップを保存</button>'+
   '<label class="file">バックアップ・移行データを読み込む<input type="file" id="jsonIn"></label></section>'+
@@ -655,6 +698,18 @@ document.addEventListener('compositionend',ev=>{if(ev.target.id==='q'){filt.q=ev
 document.addEventListener('change',ev=>{
   if(ev.target.id==='csvIn'&&ev.target.files.length)onCSV([...ev.target.files]);
   if(ev.target.id==='jsonIn'&&ev.target.files[0])onJSON(ev.target.files[0]);
+});
+// PC: ファイルを画面にドラッグして取り込む(どの画面でも)
+const hasFiles=e=>!!e.dataTransfer&&[...e.dataTransfer.types].includes('Files');
+let dragN=0;
+document.addEventListener('dragenter',e=>{if(!hasFiles(e))return;e.preventDefault();dragN++;$('drop').hidden=false});
+document.addEventListener('dragover',e=>{if(hasFiles(e)){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
+document.addEventListener('dragleave',e=>{if(!hasFiles(e))return;dragN=Math.max(0,dragN-1);if(!dragN)$('drop').hidden=true});
+document.addEventListener('drop',e=>{
+  if(!hasFiles(e))return;e.preventDefault();dragN=0;$('drop').hidden=true;
+  const fs=[...e.dataTransfer.files];if(!fs.length)return;
+  closeSheet();if(view!=='import'){view='import';window.scrollTo(0,0);render()}
+  onCSV(fs);
 });
 $('fab').onclick=()=>sheetAdd();
 $('prev').onclick=()=>{cur=addM(cur,-1);render()};
